@@ -5,6 +5,7 @@ Implements async Modbus TCP protocol transport based on asyncio, including MBAP 
 
 import asyncio
 import logging
+import socket
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -207,6 +208,26 @@ class ModbusTcpProtocol(asyncio.Protocol):
             raise TypeError(msg)
 
         self.transport = transport
+
+        # Enable TCP keepalive to prevent idle connection drops.
+        # Many Modbus devices (e.g. Huawei SUN2000 inverters) interpret
+        # a stale TCP session as "controller disconnected" and revert to
+        # autonomous defaults. Keepalive probes maintain liveness even
+        # when there is no Modbus traffic on the wire.
+        sock = transport.get_extra_info("socket")
+        if sock is not None:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if hasattr(socket, "TCP_KEEPIDLE"):
+                # First probe after 10 seconds of idle
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
+            if hasattr(socket, "TCP_KEEPINTVL"):
+                # Subsequent probes every 5 seconds
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5)
+            if hasattr(socket, "TCP_KEEPCNT"):
+                # Drop after 3 missed probes (~25s total)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+            logger.debug("TCP keepalive enabled: idle=10s, interval=5s, count=3")
+
         logger.info("Modbus TCP protocol connection established.")
 
     async def send_and_receive(self, unit_id: int, pdu: BaseClientPDU[RT]) -> RT:
